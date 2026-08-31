@@ -1,0 +1,194 @@
+input_img_size: 72
+input_ct_res: 72
+data_projection_type: plastimatch
+num_seg_classes: 6
+
+model:
+  base_learning_rate: 1.0e-06
+  target: x2ct_nerf.models.zoom_aegan_multitask.INRAEZoomMultiTaskModel
+  params:
+    ckpt_path: null
+    kl_weight: 1.0e-08
+    embed_dim: 256
+    n_embed: 1024
+    image_key: ctslice
+    monitor: val/eval_loss
+    num_seg_classes: ${num_seg_classes}
+    lambda_rec: 1.0
+    lambda_seg: 1.0
+    lambda_cons: 0.0
+    seg_loss_config:
+      ce_weight: 1.0
+      dice_weight: 1.0
+      dice_ignore_bg: true
+    ddconfig:
+      double_z: false
+      z_channels: 1087
+      resolution: 72
+      in_channels: 3
+      out_ch: 3
+      ch: 128
+      ch_mult:
+      - 1
+      - 2
+      - 4
+      num_res_blocks: 2
+      attn_resolutions:
+      - 18
+      dropout: 0.0
+    seg_decoder_params:
+      double_z: false
+      z_channels: 1087
+      resolution: 72
+      in_channels: 3
+      out_ch: ${num_seg_classes}
+      ch: 128
+      ch_mult:
+      - 1
+      - 2
+      - 4
+      num_res_blocks: 2
+      attn_resolutions:
+      - 18
+      dropout: 0.0
+    metadata:
+      gt_key: cropped_ctslice
+      encoder_module: x2ct_nerf.modules.INREncoderZoomAxisInAlign.INREncoderZoomAxisInAlign
+      decoder_module: taming.modules.diffusionmodules.model.Decoder
+      encoder_params:
+        params:
+          axis_emb_dim: 0
+          zoom_resolution_div: 1
+          zoom_min_scale: 0.
+          axis_in_position: before_inr
+          ct_res: ${input_ct_res}
+          feature_res: 18
+          N_rand_recon: 16384
+          chunk: 1048576
+          no_grad_cond_encoder: false
+          cond_list:
+          - PA
+          - Lateral
+          main_model_of_encoder:
+            network_module: x2ct_nerf.modules.inr.model.PerspectiveINRNet
+            params:
+              cfg:
+                fov: 60
+                N_cond: 2
+                featureonly: False
+                cond_encoder_module: x2ct_nerf.modules.image_encoder.resnet.ResNetEncoder
+                nerf_module: x2ct_nerf.modules.nerf.model.DummyNeRF
+                cond_encoder_params:
+                  cfg:
+                    model_name: resnet101
+                    in_channels: 3
+                    latent_dim: 512
+                    encoder_freeze_layer: layer1
+                    feature_layer: layer2
+                    input_img_size: ${input_img_size}
+                    pretrained: imagenet
+                    weight_dir: ''
+                nerf_params:
+                  cfg:
+                    use_viewdirs: false
+                    multires: 10
+                    i_embed: 0
+                    rendering_type: ${data_projection_type}
+                    output_color_ch: ${model.params.ddconfig.z_channels}
+                    N_importance: 0
+                    netchunk: 262144
+                    batchify_axis: 1
+      decoder_params: ${model.params.ddconfig}
+    lossconfig:
+      target: x2ct_nerf.modules.losses.vqperceptual.VQLPIPSWithDiscriminator
+      params:
+        disc_conditional: false
+        disc_in_channels: 3
+        disc_start: 0
+        disc_factor: 0.0
+        disc_weight: 0.0
+        codebook_weight: 0.0
+        laplacian_weight: 0.0
+
+data:
+  target: main.DataModuleFromConfig
+  params:
+    batch_size: 12
+    num_workers: 8
+    train:
+      target: x2ct_nerf.data.hosi.HosiTrain
+      params:
+        dataset_class: HosiMultiInputWithMask
+        training_images_list_file: /data1/X2CT_Multi_task/gradNorm/dataset_list/hosi/train.txt
+        size: ${input_img_size}
+        opt:
+          num_seg_classes: ${num_seg_classes}
+          num_ctslice_per_item: 1
+          xray_size: 72
+          ct_size: 72
+          rendering_type: ${data_projection_type}
+          input_type:
+          - ${model.params.image_key}
+          - PA
+          - Lateral
+          ct_augment_list: []
+          xray_augment_list:
+          - normalization
+          CT_MIN_MAX:
+          - -1024.0
+          - 3071.0
+          XRAY_MIN_MAX:
+          - 0
+          - 255
+    validation:
+      target: x2ct_nerf.data.hosi.HosiTest
+      params:
+        dataset_class: HosiMultiInputWithMask
+        test_images_list_file: /data1/X2CT_Multi_task/gradNorm/dataset_list/hosi/val.txt
+        size: ${input_img_size}
+        opt:
+          num_seg_classes: ${num_seg_classes}
+          num_ctslice_per_item: 1
+          xray_size: 72
+          ct_size: 72
+          rendering_type: ${data_projection_type}
+          input_type:
+          - ${model.params.image_key}
+          - PA
+          - Lateral
+          ct_augment_list: []
+          xray_augment_list:
+          - normalization
+          CT_MIN_MAX:
+          - -1024.0
+          - 3071.0
+          XRAY_MIN_MAX:
+          - 0
+          - 255
+
+lightning:
+  trainer:
+    gpus: "0"
+    max_epochs: 100
+    accumulate_grad_batches: 1
+  logger: {}
+  modelcheckpoint:
+    target: pytorch_lightning.callbacks.ModelCheckpoint
+    params:
+      save_top_k: 3
+      monitor: val/eval_loss
+      mode: min
+      filename: "best-{epoch:06}-{val/eval_loss:.4f}"
+      save_last: true
+  callbacks:
+    image_logger:
+      target: main.ImageLogger
+      params:
+        batch_frequency: 50
+        max_images: 4
+        clamp: true
+    checkpoint_every_epoch:
+      target: main.CheckpointEveryNEpochs
+      params:
+        save_epoch_frequency: 1
+        use_modelcheckpoint_filename: false
